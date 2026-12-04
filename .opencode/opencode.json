@@ -3,7 +3,7 @@
   "default_agent": "orchestrator",
   "enable_worktree": true,
   "mcp": {
-    "gitHub": {
+    "gitHub_personal": {
       "type": "local",
       "command": [
         "docker",
