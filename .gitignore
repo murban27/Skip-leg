@@ -27,8 +27,8 @@ backend/.idea
 shared/build
 shared/.gradle
 
-# OpenSpec
-openspec/changes/**/tasks.md
+# OpenCode
+.opencode/plugins/*/node_modules/
 
 # Misc
 .DS_Store
