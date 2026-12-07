@@ -1,0 +1,119 @@
+name: Backend CI
+
+on:
+  push:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-tests:
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      # Test classification is name-based until the backend adopts the
+      # Maven Failsafe convention (*IT runs in the integration-test phase).
+      matrix:
+        include:
+          - label: Unit tests
+            artifact: backend-unit-test-reports
+            test-pattern: '!*IT,!*SmokeTest'
+          - label: Integration tests
+            artifact: backend-integration-test-reports
+            test-pattern: '*IT,*SmokeTest'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Run ${{ matrix.label }}
+        run: mvn -B -ntp clean test -Dtest='${{ matrix.test-pattern }}'
+
+      - name: Write test summary
+        if: always()
+        env:
+          REPORT_LABEL: ${{ matrix.label }}
+        run: |
+          python3 - <<'PY'
+          import glob
+          import os
+          import xml.etree.ElementTree as ET
+
+          tests = failures = errors = skipped = 0
+          duration = 0.0
+          failed_cases = []
+          report_files = glob.glob('target/surefire-reports/TEST-*.xml')
+
+          for report in report_files:
+              root = ET.parse(report).getroot()
+              tests += int(root.get('tests') or 0)
+              failures += int(root.get('failures') or 0)
+              errors += int(root.get('errors') or 0)
+              skipped += int(root.get('skipped') or 0)
+              duration += float(root.get('time') or 0)
+              for case in root.iter('testcase'):
+                  if case.find('failure') is not None or case.find('error') is not None:
+                      failed_cases.append(f"{case.get('classname')}.{case.get('name')}")
+
+          label = os.environ.get('REPORT_LABEL', 'Tests')
+          if not report_files:
+              status = '⚠️ no reports found'
+          elif failures or errors:
+              status = '❌ failed'
+          else:
+              status = '✅ passed'
+
+          lines = [
+              f'### Backend {label}',
+              '',
+              '| Metric | Value |',
+              '| --- | --- |',
+              f'| Status | {status} |',
+              f'| Tests | {tests} |',
+              f'| Failures | {failures} |',
+              f'| Errors | {errors} |',
+              f'| Skipped | {skipped} |',
+              f'| Duration | {duration:.1f}s |',
+          ]
+          if failed_cases:
+              lines += ['', '**Failed tests:**'] + [f'- `{name}`' for name in failed_cases]
+
+          summary = '\n'.join(lines) + '\n'
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as handle:
+              handle.write(summary)
+          PY
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: backend/target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 7
